@@ -1,6 +1,11 @@
-# revenurat-server
+# revenurat-backend-kit
 
-For app servers (game backends) that consume **RevenuRat**, the owner's own purchase backend (not RevenueCat).
+Code for your app's server to talk to **RevenuRat**; it is not a server. You install it in your own backend
+(a game server, an API), and it verifies RevenuRat's webhooks, parses their events and calls RevenuRat's API.
+
+RevenuRat is our own in-app purchase backend. It is **not RevenueCat** (the name is not a typo), and this library
+does not work with RevenueCat.
+
 TypeScript, zero runtime dependencies, Bun and Node 18+, ESM and CommonJS.
 
 Use it when your server:
@@ -15,7 +20,7 @@ Devices don't use it: they talk to RevenuRat through the kit with the `pk_` key.
 
 ```ts
 import express from "express";
-import { verifyWebhook, type RevenuRatEvent } from "revenurat-server";
+import { verifyWebhook, type RevenuRatEvent } from "revenurat-backend-kit";
 import { handleEvent } from "./revenurat"; // docs/handle-event.md
 
 const app = express();
@@ -65,17 +70,17 @@ How to credit exactly once and catch up after downtime: [docs/handle-event.md](d
 
 ## Install
 
-Not published. Pack it, and commit the tarball to the app server's repo, so its deploy (Railway uploads that repo
-only) installs it:
+From GitHub, pinned to a commit:
 
-```sh
-bun install && npm pack            # prepack builds dist/: revenurat-server-0.1.0.tgz
-cp revenurat-server-0.1.0.tgz ../speed67/server/vendor/
-# server/package.json: "revenurat-server": "file:vendor/revenurat-server-0.1.0.tgz"
+```json
+"dependencies": {
+  "revenurat-backend-kit": "github:Crypto-Virus/revenurat-backend-kit#<commit sha>"
+}
 ```
 
-`import` gets ESM, `require` a CommonJS build (Speed67's server compiles to CommonJS): both run on Node 18+ and
-Bun, with one set of types.
+`dist/` is committed, so the install builds nothing (Bun runs no install scripts for dependencies). `import` gets
+ESM, `require` a CommonJS build (for a server compiled to CommonJS): both run on Node 18+ and Bun, with one set of
+types.
 
 ## Develop
 
@@ -83,3 +88,6 @@ Bun, with one set of types.
 nice -n 10 bun --no-env-file test
 bun run typecheck && bun run build
 ```
+
+Commit `dist/` with every change to `src/`: installs from GitHub run it as committed. `test/dist.test.ts` fails
+while `dist/` differs from a fresh build.

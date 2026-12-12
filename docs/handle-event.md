@@ -44,7 +44,7 @@ CREATE TABLE revenurat_parked (event_id text PRIMARY KEY, payload jsonb NOT NULL
 
 ```ts
 import { Pool, type PoolClient } from "pg";
-import { parseEvent, RevenuRatClient, type Purchase, type PurchaseEvent, type RevenuRatEvent } from "revenurat-server";
+import { parseEvent, RevenuRatClient, type Purchase, type PurchaseEvent, type RevenuRatEvent } from "revenurat-backend-kit";
 import { sandboxFullValue } from "./pro/policy"; // Speed67: APPLE_SANDBOX_VALUE, APPLE_SANDBOX_VALUE_USERS
 
 const db = new Pool();

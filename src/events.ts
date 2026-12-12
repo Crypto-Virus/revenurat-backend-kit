@@ -202,7 +202,7 @@ export function parseEvent(value: unknown): RevenuRatEvent {
     default:
       throw new RevenuRatError(
         "invalid_event",
-        `Unknown RevenuRat event type ${JSON.stringify(e.type)}: update revenurat-server`,
+        `Unknown RevenuRat event type ${JSON.stringify(e.type)}: update revenurat-backend-kit`,
       );
   }
 }

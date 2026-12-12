@@ -1,0 +1,98 @@
+import { RevenuRatError } from "./error.js";
+const IMPORT_BATCH = 100; // POST /v1/import's maximum
+const subscriber = (appUserId) => `/v1/subscribers/${encodeURIComponent(appUserId)}`;
+const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+/** RevenuRat's server API (secret key). Every failure is a RevenuRatError with RevenuRat's status and code. */
+export class RevenuRatClient {
+    baseUrl;
+    secretKey;
+    fetchFn;
+    constructor(options) {
+        if (!options.baseUrl)
+            throw new TypeError("RevenuRatClient: baseUrl is required");
+        // A pk_ key would read subscribers without their purchases and fail every write.
+        if (!options.secretKey?.startsWith("sk_"))
+            throw new TypeError("RevenuRatClient: secretKey must be the app's sk_ key");
+        this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+        this.secretKey = options.secretKey;
+        this.fetchFn = options.fetch ?? ((url, init) => fetch(url, init));
+    }
+    getSubscriber(appUserId) {
+        return this.request("GET", subscriber(appUserId));
+    }
+    /**
+     * The app's events after `cursor` (a FeedEvent's `cursor`; none: from the
+     * oldest kept), oldest first, page after page until the feed is read. It
+     * includes events also sent (or still to be sent) as webhooks: handle both
+     * idempotently, and save each event's cursor after handling it.
+     */
+    async *eventsSince(cursor) {
+        let after = cursor || null;
+        for (;;) {
+            const query = new URLSearchParams({ limit: "500" }); // the feed's largest page
+            if (after)
+                query.set("after", after);
+            const page = await this.request("GET", `/v1/events?${query}`);
+            yield* page.events;
+            // An empty page can't move the cursor: stop instead of spinning; the next call goes on.
+            if (!page.has_more || page.events.length === 0)
+                return;
+            after = page.next_after;
+        }
+    }
+    /**
+     * Confirms the app server credited a one-time purchase (`purchase.id`).
+     * Idempotent. RevenuRat's refund defense tells Apple a consumable was
+     * delivered only after this.
+     */
+    async markDelivered(purchaseId) {
+        const answer = await this.request("POST", `/v1/purchases/${encodeURIComponent(purchaseId)}/delivered`);
+        return answer.purchase;
+    }
+    /**
+     * Hands existing App Store subscribers to RevenuRat (a one-time migration),
+     * 100 per request. Idempotent: after a failure, run it again with every item.
+     */
+    async importSubscriptions(items) {
+        const results = [];
+        for (let i = 0; i < items.length; i += IMPORT_BATCH) {
+            const answer = await this.request("POST", "/v1/import", { items: items.slice(i, i + IMPORT_BATCH) });
+            results.push(...answer.results);
+        }
+        return results;
+    }
+    /** A manual grant of `durationDays` (product id default "manual_grant"). */
+    grant(appUserId, options) {
+        return this.request("POST", `${subscriber(appUserId)}/grant`, {
+            duration_days: options.durationDays,
+            product_id: options.productId,
+        });
+    }
+    /** Revokes the account's active manual grants; a 404 RevenuRatError when it has none. */
+    revoke(appUserId) {
+        return this.request("POST", `${subscriber(appUserId)}/revoke`);
+    }
+    async request(method, path, body) {
+        const headers = { Authorization: `Bearer ${this.secretKey}`, Accept: "application/json" };
+        if (body !== undefined)
+            headers["Content-Type"] = "application/json";
+        const res = await this.fetchFn(this.baseUrl + path, {
+            method,
+            headers,
+            ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        });
+        const text = await res.text();
+        let json = null;
+        try {
+            json = JSON.parse(text);
+        }
+        catch { } // empty or not JSON: null
+        if (!res.ok) {
+            const err = isObj(json) ? json : {};
+            throw new RevenuRatError(typeof err.code === "string" ? err.code : `http_${res.status}`, typeof err.error === "string" ? err.error : `RevenuRat answered HTTP ${res.status}`, res.status);
+        }
+        if (!isObj(json))
+            throw new RevenuRatError("invalid_response", `RevenuRat answered ${res.status} without a JSON object`, res.status);
+        return json;
+    }
+}
