@@ -1,0 +1,186 @@
+import { RevenuRatError } from "./error.js";
+import { parseEvent, type Entitlement, type Purchase, type RevenuRatEvent } from "./events.js";
+
+export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
+
+export interface RevenuRatClientOptions {
+  /** RevenuRat's base URL, e.g. https://revenurat.example.com */
+  baseUrl: string;
+  /** The app's secret key (`sk_…`). Server-side only. */
+  secretKey: string;
+  /** Default: the global fetch. Pass one to add a timeout or retries, or in tests. */
+  fetch?: FetchLike;
+}
+
+/** A subscriptions row (auto-renewable, non-consumable, pass or manual grant) as RevenuRat answers it. */
+export interface SubscriptionRow {
+  product_id: string;
+  status: string;
+  expires_at: string | null;
+  original_transaction_id: string;
+  is_manual_grant: boolean;
+  updated_at: string | null;
+  store: string;
+  environment: string;
+  product_type: string | null;
+}
+
+/** GET /v1/subscribers/:id. An unknown account is `entitled: false`, `subscription: null`, never a 404. */
+export interface Subscriber {
+  entitled: boolean;
+  entitlements: Record<string, Entitlement>;
+  /** The entitling row, else the most relevant one. */
+  subscription: SubscriptionRow | null;
+  subscriptions: SubscriptionRow[];
+  /** One-time purchases, newest first (the newest 500). */
+  purchases: Purchase[];
+}
+
+export interface GrantResult {
+  entitled: boolean;
+  entitlements: Record<string, Entitlement>;
+  subscription: Omit<SubscriptionRow, "updated_at">;
+}
+
+/** One item of GET /v1/events. `payload` is the webhook body, parsed. */
+export interface FeedEvent {
+  id: string;
+  api_version: 1 | 2;
+  type: RevenuRatEvent["type"];
+  app_user_id: string | null;
+  created_at: string;
+  delivery: {
+    status: "pending" | "delivered" | "dead";
+    attempts: number;
+    last_status: number | null;
+    delivered_at: string | null;
+    dead_at: string | null;
+  };
+  /** Save it once this event is handled: eventsSince(cursor) resumes right after it. */
+  cursor: string;
+  payload: RevenuRatEvent;
+}
+
+export interface ImportItem {
+  app_user_id: string;
+  /** The App Store subscription's original transaction id. */
+  original_transaction_id: string;
+}
+
+/** Per item: claimed, refreshed (already this account's), owned_elsewhere (never moved), invalid, … */
+export interface ImportResult extends ImportItem {
+  outcome: string;
+}
+
+/** The feed's largest page. */
+const FEED_PAGE = 500;
+/** POST /v1/import takes at most 100 items. */
+const IMPORT_BATCH = 100;
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** RevenuRat's server API (secret key). Every failure is a RevenuRatError with RevenuRat's status and code. */
+export class RevenuRatClient {
+  private readonly baseUrl: string;
+  private readonly secretKey: string;
+  private readonly fetchFn: FetchLike;
+
+  constructor(options: RevenuRatClientOptions) {
+    if (!options.baseUrl) throw new TypeError("RevenuRatClient: baseUrl is required");
+    // A pk_ key would read subscribers without their purchases and fail every write.
+    if (!options.secretKey?.startsWith("sk_")) throw new TypeError("RevenuRatClient: secretKey must be the app's sk_ key");
+    this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+    this.secretKey = options.secretKey;
+    this.fetchFn = options.fetch ?? ((url, init) => fetch(url, init));
+  }
+
+  getSubscriber(appUserId: string): Promise<Subscriber> {
+    return this.request("GET", `/v1/subscribers/${encodeURIComponent(appUserId)}`);
+  }
+
+  /**
+   * The app's events after `cursor` (a FeedEvent's `cursor`; none: from the
+   * oldest kept), oldest first, page after page until the feed is read. It
+   * includes events also sent (or still to be sent) as webhooks: handle both
+   * idempotently, and save each event's cursor after handling it.
+   */
+  async *eventsSince(cursor?: string | null): AsyncGenerator<FeedEvent> {
+    let after = cursor || null;
+    for (;;) {
+      const query = new URLSearchParams({ limit: String(FEED_PAGE) });
+      if (after) query.set("after", after);
+      const page = await this.request<{
+        events: Array<Omit<FeedEvent, "payload"> & { payload: unknown }>;
+        has_more: boolean;
+        next_after: string | null;
+      }>("GET", `/v1/events?${query}`);
+      for (const item of page.events) yield { ...item, payload: parseEvent(item.payload) };
+      // An empty page can't move the cursor: stop instead of spinning; the next call goes on.
+      if (!page.has_more || page.events.length === 0) return;
+      after = page.next_after;
+    }
+  }
+
+  /**
+   * Confirms the app server credited a one-time purchase (`purchase.id`).
+   * Idempotent. RevenuRat's refund defense tells Apple a consumable was
+   * delivered only after this.
+   */
+  async markDelivered(purchaseId: string): Promise<Purchase> {
+    const answer = await this.request<{ purchase: Purchase }>("POST", `/v1/purchases/${encodeURIComponent(purchaseId)}/delivered`);
+    return answer.purchase;
+  }
+
+  /**
+   * Hands existing App Store subscribers to RevenuRat (a one-time migration),
+   * 100 per request. Idempotent: after a failure, run it again with every item.
+   */
+  async importSubscriptions(items: ImportItem[]): Promise<ImportResult[]> {
+    const results: ImportResult[] = [];
+    for (let i = 0; i < items.length; i += IMPORT_BATCH) {
+      const answer = await this.request<{ results: ImportResult[] }>("POST", "/v1/import", { items: items.slice(i, i + IMPORT_BATCH) });
+      results.push(...answer.results);
+    }
+    return results;
+  }
+
+  /** A manual grant of `durationDays` (product id default "manual_grant"). */
+  grant(appUserId: string, options: { durationDays: number; productId?: string }): Promise<GrantResult> {
+    return this.request("POST", `/v1/subscribers/${encodeURIComponent(appUserId)}/grant`, {
+      duration_days: options.durationDays,
+      product_id: options.productId,
+    });
+  }
+
+  /** Revokes the account's active manual grants; a 404 RevenuRatError when it has none. */
+  revoke(appUserId: string): Promise<{ entitled: boolean }> {
+    return this.request("POST", `/v1/subscribers/${encodeURIComponent(appUserId)}/revoke`);
+  }
+
+  private async request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = { Authorization: `Bearer ${this.secretKey}`, Accept: "application/json" };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const res = await this.fetchFn(this.baseUrl + path, {
+      method,
+      headers,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    const text = await res.text();
+    let json: unknown = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      // not JSON: handled below
+    }
+    if (!res.ok) {
+      const err = isObj(json) ? json : {};
+      throw new RevenuRatError(
+        typeof err.code === "string" ? err.code : `http_${res.status}`,
+        typeof err.error === "string" ? err.error : `RevenuRat answered HTTP ${res.status}`,
+        res.status,
+      );
+    }
+    if (!isObj(json)) throw new RevenuRatError("invalid_response", `RevenuRat answered ${res.status} without a JSON object`, res.status);
+    return json as T;
+  }
+}
