@@ -152,6 +152,7 @@ var isObj2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 class RevenuRatClient {
   baseUrl;
   secretKey;
+  timeoutMs;
   fetchFn;
   constructor(options) {
     if (!options.baseUrl)
@@ -160,6 +161,10 @@ class RevenuRatClient {
       throw new TypeError("RevenuRatClient: secretKey must be the app's sk_ key");
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.secretKey = options.secretKey;
+    const timeoutMs = options.timeoutMs ?? 1e4;
+    if (!(timeoutMs > 0 && Number.isFinite(timeoutMs)))
+      throw new TypeError("RevenuRatClient: timeoutMs must be a positive number");
+    this.timeoutMs = timeoutMs;
     this.fetchFn = options.fetch ?? ((url, init) => fetch(url, init));
   }
   getSubscriber(appUserId) {
@@ -203,12 +208,27 @@ class RevenuRatClient {
     const headers = { Authorization: `Bearer ${this.secretKey}`, Accept: "application/json" };
     if (body !== undefined)
       headers["Content-Type"] = "application/json";
-    const res = await this.fetchFn(this.baseUrl + path, {
-      method,
-      headers,
-      ...body !== undefined ? { body: JSON.stringify(body) } : {}
-    });
-    const text = await res.text();
+    const signal = AbortSignal.timeout(this.timeoutMs);
+    let res;
+    let text;
+    try {
+      [res, text] = await Promise.race([
+        (async () => {
+          const r = await this.fetchFn(this.baseUrl + path, {
+            method,
+            headers,
+            signal,
+            ...body !== undefined ? { body: JSON.stringify(body) } : {}
+          });
+          return [r, await r.text()];
+        })(),
+        new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }))
+      ]);
+    } catch (cause) {
+      const err = signal.aborted ? new RevenuRatError("timeout", `RevenuRat didn't answer within ${this.timeoutMs} ms`) : new RevenuRatError("network", `RevenuRat unreachable: ${cause instanceof Error ? cause.message : String(cause)}`);
+      err.cause = cause;
+      throw err;
+    }
     let json = null;
     try {
       json = JSON.parse(text);

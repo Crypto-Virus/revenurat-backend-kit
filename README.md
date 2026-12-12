@@ -52,7 +52,11 @@ account's entitlements after it (`customer.entitlements`). An unknown type throw
 ```ts
 import { parseEvent, RevenuRatClient } from "revenurat-backend-kit";
 
-const revenurat = new RevenuRatClient({ baseUrl: process.env.REVENURAT_URL!, secretKey: process.env.REVENURAT_SECRET_KEY! });
+const revenurat = new RevenuRatClient({
+  baseUrl: process.env.REVENURAT_URL!,
+  secretKey: process.env.REVENURAT_SECRET_KEY!,
+  timeoutMs: 5_000, // per call, to the last byte; default 10 s
+});
 
 // Catch up on boot and every few minutes, from the last saved cursor.
 for await (const item of revenurat.eventsSince(savedCursor)) {
@@ -69,7 +73,9 @@ await revenurat.revoke(userId); // ends manual grants; 404 when there are none
 await revenurat.importSubscriptions([{ app_user_id: userId, original_transaction_id }]); // one-time App Store migration
 ```
 
-Every failure throws `RevenuRatError` with a `code` (and the HTTP `status` for API calls).
+Every failure throws `RevenuRatError` with a `code`. When RevenuRat answered: its own code (`invalid_cursor`, …),
+`http_<status>` or `invalid_response`, and the HTTP `status`. When it didn't: `timeout` (no full answer within
+`timeoutMs`) or `network` (refused, DNS, TLS, dropped), no `status`.
 
 ## Rules
 

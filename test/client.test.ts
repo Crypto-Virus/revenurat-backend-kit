@@ -79,3 +79,56 @@ test("eventsSince passes on an event this library can't read, so it can be parke
   expect(cursorErr).toBeInstanceOf(RevenuRatError);
   expect(cursorErr).toMatchObject({ code: "invalid_cursor", status: 400 });
 });
+
+const clientWith = (fetch: FetchLike, timeoutMs?: number) =>
+  new RevenuRatClient({ baseUrl: "http://revenurat.test", secretKey: "sk_test", fetch, timeoutMs });
+
+test("a RevenuRat that never answers is a timeout RevenuRatError within timeoutMs, not a hang", async () => {
+  // Node's fetch waits minutes for a wedged server; the caller (a restore spinner) waits with it.
+  const signals: (AbortSignal | null | undefined)[] = [];
+  const wedged: Record<string, FetchLike> = {
+    // Honors the signal, as the global fetch does.
+    "no headers": (_url, init) => {
+      signals.push(init.signal);
+      return new Promise((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
+    },
+    // Ignores it, as a hand-written fetch may.
+    "ignores the signal": () => new Promise(() => {}),
+    // Headers, then a body that never ends.
+    "no body": async () => new Response(new ReadableStream({ start() {} }), { status: 200 }),
+  };
+  for (const [name, fetch] of Object.entries(wedged)) {
+    const started = Date.now();
+    const err = await clientWith(fetch, 50).getSubscriber("u1").catch((e) => e);
+    expect({ name, isRevenuRatError: err instanceof RevenuRatError }).toEqual({ name, isRevenuRatError: true });
+    expect({ name, code: err.code, status: err.status }).toEqual({ name, code: "timeout", status: undefined });
+    expect(Date.now() - started).toBeLessThan(2_000);
+  }
+  expect(signals).toHaveLength(1);
+  expect(signals[0]).toBeInstanceOf(AbortSignal);
+  expect(signals[0]?.aborted).toBe(true);
+
+  // 10 s unless set; a nonsense value is refused up front.
+  expect(() => clientWith(wedged["ignores the signal"]!, 0)).toThrow(TypeError);
+  expect(() => clientWith(wedged["ignores the signal"]!, Number.NaN)).toThrow(TypeError);
+});
+
+test("an unreachable RevenuRat is a network RevenuRatError, so every failure is one", async () => {
+  // What Node's fetch throws for a refused connection or DNS failure.
+  const cause = new Error("connect ECONNREFUSED 127.0.0.1:443");
+  const unreachable: FetchLike = async () => {
+    throw new TypeError("fetch failed", { cause });
+  };
+  const err = await clientWith(unreachable).getSubscriber("u1").catch((e) => e);
+  expect(err).toBeInstanceOf(RevenuRatError);
+  expect(err).toMatchObject({ code: "network", status: undefined });
+  expect(err.message).toContain("fetch failed");
+  expect(err.cause).toBeInstanceOf(TypeError);
+
+  // A connection dropped while the body streams in.
+  const dropped: FetchLike = async () =>
+    new Response(new ReadableStream({ pull: (c) => c.error(new TypeError("terminated")) }), { status: 200 });
+  const midBody = await clientWith(dropped).getSubscriber("u1").catch((e) => e);
+  expect(midBody).toBeInstanceOf(RevenuRatError);
+  expect(midBody).toMatchObject({ code: "network", status: undefined });
+});

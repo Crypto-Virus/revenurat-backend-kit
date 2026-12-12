@@ -5,7 +5,12 @@ export interface RevenuRatClientOptions {
     baseUrl: string;
     /** The app's secret key (`sk_…`). Server-side only. */
     secretKey: string;
-    /** Default: the global fetch. Pass one to add a timeout or retries, or in tests. */
+    /**
+     * Each call's limit, from the request to the last byte of the answer; past it
+     * the call fails with a `timeout` RevenuRatError. Default 10_000.
+     */
+    timeoutMs?: number;
+    /** Default: the global fetch. Pass one to add retries, or in tests; honor `init.signal` (the timeout). */
     fetch?: FetchLike;
 }
 /** A subscriptions row (auto-renewable, non-consumable, pass or manual grant) as RevenuRat answers it. */
@@ -69,10 +74,14 @@ export interface ImportItem {
 export interface ImportResult extends ImportItem {
     outcome: string;
 }
-/** RevenuRat's server API (secret key). Every failure is a RevenuRatError with RevenuRat's status and code. */
+/**
+ * RevenuRat's server API (secret key). Every failure is a RevenuRatError: with
+ * RevenuRat's status and code when it answered, else `timeout` or `network`.
+ */
 export declare class RevenuRatClient {
     private readonly baseUrl;
     private readonly secretKey;
+    private readonly timeoutMs;
     private readonly fetchFn;
     constructor(options: RevenuRatClientOptions);
     getSubscriber(appUserId: string): Promise<Subscriber>;

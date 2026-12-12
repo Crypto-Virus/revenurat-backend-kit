@@ -8,7 +8,12 @@ export interface RevenuRatClientOptions {
   baseUrl: string;
   /** The app's secret key (`sk_…`). Server-side only. */
   secretKey: string;
-  /** Default: the global fetch. Pass one to add a timeout or retries, or in tests. */
+  /**
+   * Each call's limit, from the request to the last byte of the answer; past it
+   * the call fails with a `timeout` RevenuRatError. Default 10_000.
+   */
+  timeoutMs?: number;
+  /** Default: the global fetch. Pass one to add retries, or in tests; honor `init.signal` (the timeout). */
   fetch?: FetchLike;
 }
 
@@ -83,10 +88,14 @@ const IMPORT_BATCH = 100; // POST /v1/import's maximum
 const subscriber = (appUserId: string) => `/v1/subscribers/${encodeURIComponent(appUserId)}`;
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** RevenuRat's server API (secret key). Every failure is a RevenuRatError with RevenuRat's status and code. */
+/**
+ * RevenuRat's server API (secret key). Every failure is a RevenuRatError: with
+ * RevenuRat's status and code when it answered, else `timeout` or `network`.
+ */
 export class RevenuRatClient {
   private readonly baseUrl: string;
   private readonly secretKey: string;
+  private readonly timeoutMs: number;
   private readonly fetchFn: FetchLike;
 
   constructor(options: RevenuRatClientOptions) {
@@ -95,6 +104,9 @@ export class RevenuRatClient {
     if (!options.secretKey?.startsWith("sk_")) throw new TypeError("RevenuRatClient: secretKey must be the app's sk_ key");
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.secretKey = options.secretKey;
+    const timeoutMs = options.timeoutMs ?? 10_000;
+    if (!(timeoutMs > 0 && Number.isFinite(timeoutMs))) throw new TypeError("RevenuRatClient: timeoutMs must be a positive number");
+    this.timeoutMs = timeoutMs;
     this.fetchFn = options.fetch ?? ((url, init) => fetch(url, init));
   }
 
@@ -163,12 +175,30 @@ export class RevenuRatClient {
   private async request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
     const headers: Record<string, string> = { Authorization: `Bearer ${this.secretKey}`, Accept: "application/json" };
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    const res = await this.fetchFn(this.baseUrl + path, {
-      method,
-      headers,
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
-    const text = await res.text();
+    const signal = AbortSignal.timeout(this.timeoutMs);
+    let res: Response;
+    let text: string;
+    try {
+      // Raced against the signal too, so the limit holds for a fetch that ignores it.
+      [res, text] = await Promise.race([
+        (async () => {
+          const r = await this.fetchFn(this.baseUrl + path, {
+            method,
+            headers,
+            signal,
+            ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          });
+          return [r, await r.text()] as const;
+        })(),
+        new Promise<never>((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })),
+      ]);
+    } catch (cause) {
+      const err = signal.aborted
+        ? new RevenuRatError("timeout", `RevenuRat didn't answer within ${this.timeoutMs} ms`)
+        : new RevenuRatError("network", `RevenuRat unreachable: ${cause instanceof Error ? cause.message : String(cause)}`);
+      err.cause = cause;
+      throw err;
+    }
     let json: unknown = null;
     try {
       json = JSON.parse(text);
