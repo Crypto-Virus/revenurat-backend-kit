@@ -72,7 +72,7 @@ await revenurat.grant(userId, { durationDays: 30 }); // a manual grant
 await revenurat.revoke(userId); // ends manual grants; 404 when there are none
 await revenurat.deleteSubscriber(userId); // on account deletion; repeatable
 await revenurat.recordOpen(userId); // once per user per UTC day: usage days answer Apple's refund requests
-await revenurat.importSubscriptions([{ app_user_id: userId, original_transaction_id }]); // one-time App Store migration
+await revenurat.importSubscriptions([{ app_user_id: userId, original_transaction_id }]); // one-time App Store migration; timeoutMs per item
 ```
 
 Every failure throws `RevenuRatError` with a `code`. When RevenuRat answered: its own code (`invalid_cursor`, …),

@@ -7,7 +7,8 @@ export interface RevenuRatClientOptions {
     secretKey: string;
     /**
      * Each call's limit, from the request to the last byte of the answer; past it
-     * the call fails with a `timeout` RevenuRatError. Default 10_000.
+     * the call fails with a `timeout` RevenuRatError. Default 10_000. An import
+     * batch gets it per item: RevenuRat reads each one from Apple before answering.
      */
     timeoutMs?: number;
     /** Default: the global fetch. Pass one to add retries, or in tests; honor `init.signal` (the timeout). */

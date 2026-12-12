@@ -10,7 +10,8 @@ export interface RevenuRatClientOptions {
   secretKey: string;
   /**
    * Each call's limit, from the request to the last byte of the answer; past it
-   * the call fails with a `timeout` RevenuRatError. Default 10_000.
+   * the call fails with a `timeout` RevenuRatError. Default 10_000. An import
+   * batch gets it per item: RevenuRat reads each one from Apple before answering.
    */
   timeoutMs?: number;
   /** Default: the global fetch. Pass one to add retries, or in tests; honor `init.signal` (the timeout). */
@@ -153,7 +154,8 @@ export class RevenuRatClient {
   async importSubscriptions(items: ImportItem[]): Promise<ImportResult[]> {
     const results: ImportResult[] = [];
     for (let i = 0; i < items.length; i += IMPORT_BATCH) {
-      const answer = await this.request<{ results: ImportResult[] }>("POST", "/v1/import", { items: items.slice(i, i + IMPORT_BATCH) });
+      const batch = items.slice(i, i + IMPORT_BATCH);
+      const answer = await this.request<{ results: ImportResult[] }>("POST", "/v1/import", { items: batch }, this.timeoutMs * batch.length);
       results.push(...answer.results);
     }
     return results;
@@ -193,17 +195,23 @@ export class RevenuRatClient {
   }
 
   /** A call answered with a JSON object. */
-  private async request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
-    const { status, json } = await this.send(method, path, body);
+  private async request<T>(method: "GET" | "POST", path: string, body?: unknown, timeoutMs?: number): Promise<T> {
+    const { status, json } = await this.send(method, path, body, timeoutMs);
     if (!isObj(json)) throw new RevenuRatError("invalid_response", `RevenuRat answered ${status} without a JSON object`, status);
     return json as T;
   }
 
   /** One call; anything but a 2xx throws. Resolves with the answer's JSON, null for none (a 204). */
-  private async send(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<{ status: number; json: unknown }> {
+  private async send(
+    method: "GET" | "POST" | "DELETE",
+    path: string,
+    body?: unknown,
+    timeoutMs = this.timeoutMs,
+  ): Promise<{ status: number; json: unknown }> {
     const headers: Record<string, string> = { Authorization: `Bearer ${this.secretKey}`, Accept: "application/json" };
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    const signal = AbortSignal.timeout(this.timeoutMs);
+    // Node takes whole ms up to 2^31 - 1 (about 24.8 days): it throws on a fraction and fires at once past the top.
+    const signal = AbortSignal.timeout(Math.min(Math.ceil(timeoutMs), 2 ** 31 - 1));
     let res: Response;
     let text: string;
     try {
@@ -222,7 +230,7 @@ export class RevenuRatClient {
       ]);
     } catch (cause) {
       const err = signal.aborted
-        ? new RevenuRatError("timeout", `RevenuRat didn't answer within ${this.timeoutMs} ms`)
+        ? new RevenuRatError("timeout", `RevenuRat didn't answer within ${timeoutMs} ms`)
         : new RevenuRatError("network", `RevenuRat unreachable: ${cause instanceof Error ? cause.message : String(cause)}`);
       err.cause = cause;
       throw err;

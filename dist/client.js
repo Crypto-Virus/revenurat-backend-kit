@@ -64,7 +64,8 @@ export class RevenuRatClient {
     async importSubscriptions(items) {
         const results = [];
         for (let i = 0; i < items.length; i += IMPORT_BATCH) {
-            const answer = await this.request("POST", "/v1/import", { items: items.slice(i, i + IMPORT_BATCH) });
+            const batch = items.slice(i, i + IMPORT_BATCH);
+            const answer = await this.request("POST", "/v1/import", { items: batch }, this.timeoutMs * batch.length);
             results.push(...answer.results);
         }
         return results;
@@ -99,18 +100,19 @@ export class RevenuRatClient {
         await this.send("POST", "/v1/usage", { app_user_id: appUserId });
     }
     /** A call answered with a JSON object. */
-    async request(method, path, body) {
-        const { status, json } = await this.send(method, path, body);
+    async request(method, path, body, timeoutMs) {
+        const { status, json } = await this.send(method, path, body, timeoutMs);
         if (!isObj(json))
             throw new RevenuRatError("invalid_response", `RevenuRat answered ${status} without a JSON object`, status);
         return json;
     }
     /** One call; anything but a 2xx throws. Resolves with the answer's JSON, null for none (a 204). */
-    async send(method, path, body) {
+    async send(method, path, body, timeoutMs = this.timeoutMs) {
         const headers = { Authorization: `Bearer ${this.secretKey}`, Accept: "application/json" };
         if (body !== undefined)
             headers["Content-Type"] = "application/json";
-        const signal = AbortSignal.timeout(this.timeoutMs);
+        // Node takes whole ms up to 2^31 - 1 (about 24.8 days): it throws on a fraction and fires at once past the top.
+        const signal = AbortSignal.timeout(Math.min(Math.ceil(timeoutMs), 2 ** 31 - 1));
         let res;
         let text;
         try {
@@ -130,7 +132,7 @@ export class RevenuRatClient {
         }
         catch (cause) {
             const err = signal.aborted
-                ? new RevenuRatError("timeout", `RevenuRat didn't answer within ${this.timeoutMs} ms`)
+                ? new RevenuRatError("timeout", `RevenuRat didn't answer within ${timeoutMs} ms`)
                 : new RevenuRatError("network", `RevenuRat unreachable: ${cause instanceof Error ? cause.message : String(cause)}`);
             err.cause = cause;
             throw err;

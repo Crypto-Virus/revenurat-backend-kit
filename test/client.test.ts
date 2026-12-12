@@ -117,6 +117,17 @@ test("a RevenuRat that never answers is a timeout RevenuRatError within timeoutM
   expect(() => clientWith(wedged["ignores the signal"]!, Number.NaN)).toThrow(TypeError);
 });
 
+test("an import batch gets timeoutMs per item: RevenuRat reads each one from Apple before it answers", async () => {
+  // 100 Apple reads take far longer than one call's limit; a batch cut off there could never finish.
+  const slowImport: FetchLike = async (_url, init) => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const { items } = JSON.parse(String(init.body)) as { items: object[] };
+    return Response.json({ results: items.map((item) => ({ ...item, outcome: "claimed" })) });
+  };
+  const items = ["u1", "u2", "u3", "u4", "u5", "u6"].map((app_user_id) => ({ app_user_id, original_transaction_id: "1000" }));
+  expect(await clientWith(slowImport, 50).importSubscriptions(items)).toHaveLength(6); // 150 ms > 50 ms, < 6 × 50 ms
+});
+
 test("an unreachable RevenuRat is a network RevenuRatError, so every failure is one", async () => {
   // What Node's fetch throws for a refused connection or DNS failure.
   const cause = new Error("connect ECONNREFUSED 127.0.0.1:443");
