@@ -80,11 +80,8 @@ export interface ImportResult extends ImportItem {
   outcome: string;
 }
 
-/** The feed's largest page. */
-const FEED_PAGE = 500;
-/** POST /v1/import takes at most 100 items. */
-const IMPORT_BATCH = 100;
-
+const IMPORT_BATCH = 100; // POST /v1/import's maximum
+const subscriber = (appUserId: string) => `/v1/subscribers/${encodeURIComponent(appUserId)}`;
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** RevenuRat's server API (secret key). Every failure is a RevenuRatError with RevenuRat's status and code. */
@@ -103,7 +100,7 @@ export class RevenuRatClient {
   }
 
   getSubscriber(appUserId: string): Promise<Subscriber> {
-    return this.request("GET", `/v1/subscribers/${encodeURIComponent(appUserId)}`);
+    return this.request("GET", subscriber(appUserId));
   }
 
   /**
@@ -115,7 +112,7 @@ export class RevenuRatClient {
   async *eventsSince(cursor?: string | null): AsyncGenerator<FeedEvent> {
     let after = cursor || null;
     for (;;) {
-      const query = new URLSearchParams({ limit: String(FEED_PAGE) });
+      const query = new URLSearchParams({ limit: "500" }); // the feed's largest page
       if (after) query.set("after", after);
       const page = await this.request<{ events: FeedEvent[]; has_more: boolean; next_after: string | null }>(
         "GET",
@@ -153,7 +150,7 @@ export class RevenuRatClient {
 
   /** A manual grant of `durationDays` (product id default "manual_grant"). */
   grant(appUserId: string, options: { durationDays: number; productId?: string }): Promise<GrantResult> {
-    return this.request("POST", `/v1/subscribers/${encodeURIComponent(appUserId)}/grant`, {
+    return this.request("POST", `${subscriber(appUserId)}/grant`, {
       duration_days: options.durationDays,
       product_id: options.productId,
     });
@@ -161,7 +158,7 @@ export class RevenuRatClient {
 
   /** Revokes the account's active manual grants; a 404 RevenuRatError when it has none. */
   revoke(appUserId: string): Promise<{ entitled: boolean }> {
-    return this.request("POST", `/v1/subscribers/${encodeURIComponent(appUserId)}/revoke`);
+    return this.request("POST", `${subscriber(appUserId)}/revoke`);
   }
 
   private async request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
@@ -175,10 +172,8 @@ export class RevenuRatClient {
     const text = await res.text();
     let json: unknown = null;
     try {
-      json = text ? JSON.parse(text) : null;
-    } catch {
-      // not JSON: handled below
-    }
+      json = JSON.parse(text);
+    } catch {} // empty or not JSON: null
     if (!res.ok) {
       const err = isObj(json) ? json : {};
       throw new RevenuRatError(

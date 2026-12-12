@@ -11,9 +11,6 @@ export type WebhookHeaders = Headers | Record<string, string | string[] | undefi
 const SIGNATURE = /^sha256=([0-9a-f]{64})$/;
 const TIMESTAMP = /^\d{1,12}$/;
 
-/** RevenuRat's live consumers accept ±300 s too. */
-const DEFAULT_TOLERANCE_SECONDS = 300;
-
 function header(headers: WebhookHeaders, name: string): string | undefined {
   if (typeof headers.get === "function") return (headers as Headers).get(name) ?? undefined;
   for (const [key, value] of Object.entries(headers as Record<string, string | string[] | undefined>)) {
@@ -42,7 +39,7 @@ export function verifyWebhook(
   // An unset secret would accept an HMAC anyone can compute.
   if (!secret) throw new TypeError("verifyWebhook: the webhook secret is empty");
   // NaN (Number(an unset env var)) would compare false and accept any age: a replay of any capture.
-  const tolerance = options.toleranceSeconds ?? DEFAULT_TOLERANCE_SECONDS;
+  const tolerance = options.toleranceSeconds ?? 300; // as hxh and pushup-warrior accept
   if (!Number.isFinite(tolerance) || tolerance < 0) {
     throw new TypeError(`verifyWebhook: toleranceSeconds must be a number of seconds, got ${tolerance}`);
   }

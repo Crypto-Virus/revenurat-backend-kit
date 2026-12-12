@@ -149,9 +149,7 @@ export interface SubscriptionTransferredEvent extends V2Base {
 
 export type RevenuRatEvent = V1Event | CustomerUpdatedEvent | PurchaseEvent | SubscriptionTransferredEvent;
 
-type Obj = Record<string, unknown>;
-
-const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isStr = (v: unknown): v is string => typeof v === "string";
 
 function need(ok: boolean, what: string): asserts ok {
@@ -178,7 +176,7 @@ export function parseEvent(value: unknown): RevenuRatEvent {
       need(typeof e.entitled === "boolean", "entitled is not a boolean");
       need(isStr(e.event), "missing event");
       need(e.subscription === undefined || isObj(e.subscription), "subscription is not an object");
-      return e as unknown as V1Event;
+      return e as unknown as RevenuRatEvent;
 
     case "customer.updated":
     case "purchase.completed":

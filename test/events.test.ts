@@ -4,7 +4,7 @@ import { BODIES } from "./fixtures.js";
 
 test("reads the body RevenuRat sends for every event type", () => {
   for (const [type, body] of Object.entries(BODIES)) {
-    expect(parseEvent(JSON.parse(JSON.stringify(body))).type).toBe(type as keyof typeof BODIES);
+    expect(parseEvent(body).type).toBe(type as keyof typeof BODIES);
   }
 });
 

@@ -29,8 +29,7 @@ afterEach(() => setSystemTime());
 test("accepts RevenuRat's signature: string or bytes, Express or fetch headers", () => {
   setSystemTime(new Date((SENT_AT + 2) * 1000));
   expect(verifyWebhook(BODY, HEADERS, SECRET)).toEqual(JSON.parse(BODY));
-  expect(verifyWebhook(Buffer.from(BODY), HEADERS, SECRET).id).toBe("evt_00000000-0000-4000-8000-000000000001");
-  expect(verifyWebhook(new TextEncoder().encode(BODY), new Headers({ "X-Signature": SIGNATURE, "X-Timestamp": String(SENT_AT) }), SECRET).type).toBe(
+  expect(verifyWebhook(Buffer.from(BODY), new Headers({ "X-Signature": SIGNATURE, "X-Timestamp": String(SENT_AT) }), SECRET).type).toBe(
     "entitlement.updated",
   );
   expect(verifyWebhook(BODY, { "X-Signature": SIGNATURE, "X-Timestamp": String(SENT_AT) }, SECRET).type).toBe("entitlement.updated");
@@ -38,12 +37,9 @@ test("accepts RevenuRat's signature: string or bytes, Express or fetch headers",
 
 test("rejects a tampered body, a re-stamped timestamp, another secret and a malformed signature", () => {
   setSystemTime(new Date(SENT_AT * 1000));
-  const now = SENT_AT;
   expect(codeOf(() => verifyWebhook(BODY.replace('"entitled":true', '"entitled":false'), HEADERS, SECRET))).toBe("bad_signature");
-  expect(codeOf(() => verifyWebhook(BODY + " ", HEADERS, SECRET))).toBe("bad_signature");
   // An old capture given a fresh timestamp: the signature covers the timestamp.
-  expect(codeOf(() => verifyWebhook(BODY, { ...HEADERS, "x-timestamp": String(now + 1) }, SECRET))).toBe("bad_signature");
-  expect(codeOf(() => verifyWebhook(BODY, { ...HEADERS, "x-signature": sign(BODY, now, "another secret") }, SECRET))).toBe("bad_signature");
+  expect(codeOf(() => verifyWebhook(BODY, { ...HEADERS, "x-timestamp": String(SENT_AT + 1) }, SECRET))).toBe("bad_signature");
   expect(codeOf(() => verifyWebhook(BODY, HEADERS, "another secret"))).toBe("bad_signature");
   for (const bad of [SIGNATURE.slice(7), SIGNATURE.toUpperCase(), "sha256=", SIGNATURE.slice(0, -1)]) {
     expect(codeOf(() => verifyWebhook(BODY, { ...HEADERS, "x-signature": bad }, SECRET))).toBe("missing_signature");

@@ -5,14 +5,13 @@
  * `invalid_event`, `invalid_response`, `http_<status>`.
  */
 export class RevenuRatError extends Error {
-  readonly code: string;
-  /** The HTTP status of a failed API call; undefined for webhook and parse errors. */
-  readonly status?: number;
-
-  constructor(code: string, message: string, status?: number) {
+  constructor(
+    readonly code: string,
+    message: string,
+    /** The HTTP status of a failed API call; undefined for webhook and parse errors. */
+    readonly status?: number,
+  ) {
     super(message);
     this.name = "RevenuRatError";
-    this.code = code;
-    this.status = status;
   }
 }

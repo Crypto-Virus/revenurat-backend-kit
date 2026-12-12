@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test";
-import { RevenuRatClient, RevenuRatError, type FeedEvent, type FetchLike } from "../src/index.js";
+import { RevenuRatClient, RevenuRatError, type FetchLike } from "../src/index.js";
 import { BODIES } from "./fixtures.js";
 
 interface Call {
   method: string;
   url: URL;
   auth: string | null;
-  body: unknown;
 }
 
 /** A stand-in RevenuRat: `answer` gets each request and returns [status, JSON]. */
@@ -17,7 +16,6 @@ function fakeRevenuRat(answer: (call: Call) => [number, unknown]) {
       method: init.method ?? "GET",
       url: new URL(url),
       auth: new Headers(init.headers).get("authorization"),
-      body: init.body ? JSON.parse(String(init.body)) : undefined,
     };
     calls.push(call);
     const [status, json] = answer(call);
@@ -40,10 +38,6 @@ function feedItem(payload: unknown, n: number) {
   };
 }
 
-async function collect(events: AsyncIterable<FeedEvent>, into: FeedEvent[]) {
-  for await (const event of events) into.push(event);
-}
-
 test("eventsSince pages through the feed by next_after, from the start or a saved cursor", async () => {
   const all = Object.values(BODIES).map(feedItem);
   // Pages of three, as RevenuRat serves them: after = the last item's cursor.
@@ -54,8 +48,7 @@ test("eventsSince pages through the feed by next_after, from the start or a save
     return [200, { events: page, has_more: from + 3 < all.length, next_after: page.at(-1)?.cursor ?? after }];
   });
 
-  const got: FeedEvent[] = [];
-  await collect(client.eventsSince(), got);
+  const got = await Array.fromAsync(client.eventsSince());
   expect(got.map((e) => e.payload)).toEqual(Object.values(BODIES));
   expect(got.map((e) => e.cursor)).toEqual(all.map((e) => e.cursor));
   expect(calls.map((c) => `${c.method} ${c.url.pathname} after=${c.url.searchParams.get("after")}`)).toEqual([
@@ -67,8 +60,7 @@ test("eventsSince pages through the feed by next_after, from the start or a save
 
   // Resume after downtime from the last cursor saved: nothing before it again.
   calls.length = 0;
-  const resumed: FeedEvent[] = [];
-  await collect(client.eventsSince("fc_4"), resumed);
+  const resumed = await Array.fromAsync(client.eventsSince("fc_4"));
   expect(resumed.map((e) => e.id)).toEqual(all.slice(5).map((e) => e.id));
   expect(calls).toHaveLength(1);
 });
@@ -78,13 +70,12 @@ test("eventsSince passes on an event this library can't read, so it can be parke
   const unknown = { ...BODIES["customer.updated"], id: "evt_new", type: "customer.exploded" };
   const page = [BODIES["purchase.completed"], unknown, BODIES["purchase.refunded"]].map(feedItem);
   const { client } = fakeRevenuRat(() => [200, { events: page, has_more: false, next_after: "fc_2" }]);
-  const got: FeedEvent[] = [];
-  await collect(client.eventsSince(), got);
+  const got = await Array.fromAsync(client.eventsSince());
   expect(got.map((e) => e.cursor)).toEqual(["fc_0", "fc_1", "fc_2"]);
 
   // An event id instead of a cursor: RevenuRat's 400 with its code.
   const refused = fakeRevenuRat(() => [400, { error: "after takes next_after", code: "invalid_cursor" }]).client;
-  const cursorErr = await collect(refused.eventsSince("evt_123"), []).catch((e) => e);
+  const cursorErr = await Array.fromAsync(refused.eventsSince("evt_123")).catch((e) => e);
   expect(cursorErr).toBeInstanceOf(RevenuRatError);
   expect(cursorErr).toMatchObject({ code: "invalid_cursor", status: 400 });
 });
