@@ -44,7 +44,7 @@ const v2 = (n: number) => ({
   customer: { entitlements: { pro } },
 });
 
-export const EVENTS: { [T in RevenuRatEvent["type"]]: RevenuRatEvent & { type: T } } = {
+export const EVENTS: { [T in RevenuRatEvent["type"]]: Extract<RevenuRatEvent, { type: T }> } = {
   "entitlement.updated": {
     id: "evt_00000000-0000-4000-8000-000000000001",
     type: "entitlement.updated",

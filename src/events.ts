@@ -59,11 +59,11 @@ export interface V1Subscription {
   updated_at: string;
 }
 
+// One interface per `type` (here and below), so `a.type === X || a.type === Y` narrows too.
+
 /** v1 body. `entitled` is the account's state after the event. */
-export interface V1Event {
+interface V1Body {
   id: string;
-  /** entitlement.info: news that changed no entitlement (a consumable bought). */
-  type: "entitlement.updated" | "entitlement.info";
   app_user_id: string;
   entitled: boolean;
   subscription?: V1Subscription;
@@ -72,6 +72,17 @@ export interface V1Event {
   event: string;
   created_at: string;
 }
+
+export interface EntitlementUpdatedEvent extends V1Body {
+  type: "entitlement.updated";
+}
+
+/** News that changed no entitlement (a consumable bought). */
+export interface EntitlementInfoEvent extends V1Body {
+  type: "entitlement.info";
+}
+
+export type V1Event = EntitlementUpdatedEvent | EntitlementInfoEvent;
 
 /** Why a v2 customer.updated was sent (spec 2026-12-12; absent from servers that predate it). */
 export type CustomerUpdateReason =
@@ -107,15 +118,28 @@ export interface CustomerUpdatedEvent extends V2Base {
   reason?: CustomerUpdateReason;
 }
 
-/**
- * completed: credit it. refunded: take it back (a refund or a revocation).
- * refund_reversed: credit again what the refund took. Each is sent once per
- * change, but delivery is at least once: key the credit on `purchase.id`.
- */
-export interface PurchaseEvent extends V2Base {
-  type: "purchase.completed" | "purchase.refunded" | "purchase.refund_reversed";
+// Each purchase event is sent once per change, but delivery is at least
+// once and unordered: key the credit on `purchase.id` (docs/handle-event.md).
+interface PurchaseBody extends V2Base {
   purchase: Purchase;
 }
+
+/** Credit it. */
+export interface PurchaseCompletedEvent extends PurchaseBody {
+  type: "purchase.completed";
+}
+
+/** Take it back (a refund or a revocation). */
+export interface PurchaseRefundedEvent extends PurchaseBody {
+  type: "purchase.refunded";
+}
+
+/** Credit again what the refund took. */
+export interface PurchaseRefundReversedEvent extends PurchaseBody {
+  type: "purchase.refund_reversed";
+}
+
+export type PurchaseEvent = PurchaseCompletedEvent | PurchaseRefundedEvent | PurchaseRefundReversedEvent;
 
 /** To the new owner of a moved subscription; the old owner gets customer.updated. */
 export interface SubscriptionTransferredEvent extends V2Base {
