@@ -84,7 +84,7 @@ export interface EntitlementInfoEvent extends V1Body {
 
 export type V1Event = EntitlementUpdatedEvent | EntitlementInfoEvent;
 
-/** Why a v2 customer.updated was sent (spec 2026-12-12; absent from servers that predate it). */
+/** Why a v2 customer.updated was sent. */
 export type CustomerUpdateReason =
   | "purchase"
   | "renewal"

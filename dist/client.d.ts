@@ -65,7 +65,6 @@ export interface ImportItem {
 }
 /**
  * Per item: claimed, refreshed (already this account's), owned_elsewhere (never moved), invalid, …
- * The spec's shape, as restore answers: RevenuRat doesn't serve /v1/import yet.
  */
 export interface ImportResult extends ImportItem {
     outcome: string;

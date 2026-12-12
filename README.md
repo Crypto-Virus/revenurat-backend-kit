@@ -1,93 +1,87 @@
 # revenurat-backend-kit
 
-Code for your app's server to talk to **RevenuRat**; it is not a server. You install it in your own backend
-(a game server, an API), and it verifies RevenuRat's webhooks, parses their events and calls RevenuRat's API.
+Code for your app's server to talk to **RevenuRat**, our own in-app purchase backend (**not RevenueCat**). A library,
+not a server. TypeScript, no dependencies, Node 18+ and Bun, ESM and CommonJS.
 
-RevenuRat is our own in-app purchase backend. It is **not RevenueCat** (the name is not a typo), and this library
-does not work with RevenueCat.
+It uses the app's secret `sk_` key. Devices never use it: they talk to RevenuRat with the `pk_` key.
 
-TypeScript, zero runtime dependencies, Bun and Node 18+, ESM and CommonJS.
+## Install
 
-Use it when your server:
-- receives RevenuRat webhooks (Pro status, gem purchases, refunds): `verifyWebhook`;
-- was down, or saw webhooks die after 72 h: catch up from the feed with `eventsSince`;
-- credits consumables: `markDelivered` once credited (RevenuRat's refund defense counts on it);
-- reads a subscriber, grants or revokes Pro, or imports its existing subscribers once.
+Pinned to a commit, in `dependencies`:
 
-Devices don't use it: they talk to RevenuRat through the kit with the `pk_` key. This library takes the `sk_` key.
+```json
+"revenurat-backend-kit": "github:Crypto-Virus/revenurat-backend-kit#<commit sha>"
+```
 
-## Webhook route (Express)
+## Webhook
+
+`verifyWebhook` needs the raw body (the signature covers the bytes as sent): register the route before any
+app-wide `express.json()`.
 
 ```ts
 import express from "express";
 import { verifyWebhook, type RevenuRatEvent } from "revenurat-backend-kit";
 import { handleEvent } from "./revenurat"; // docs/handle-event.md
 
-const app = express();
-
-// The raw body: the signature covers the bytes as sent. Register it before any app-wide express.json().
 app.post("/api/revenurat/webhook", express.raw({ type: "application/json" }), async (req, res) => {
   let event: RevenuRatEvent;
   try {
     event = verifyWebhook(req.body, req.headers, process.env.REVENURAT_WEBHOOK_SECRET!);
   } catch (err) {
-    console.warn("revenurat webhook refused", err); // bad signature, stale, or a type this version doesn't know
+    console.warn("revenurat webhook refused", err); // bad signature, stale, or an unknown event type
     return res.sendStatus(400);
   }
   try {
-    await handleEvent(event); // idempotent: delivery is at least once, in any order
+    await handleEvent(event); // idempotent
     res.sendStatus(200);
   } catch (err) {
-    console.error("revenurat webhook failed", event.id, err); // e.g. RevenuRat down for markDelivered
-    res.sendStatus(500); // RevenuRat retries for up to 72 h; the event stays in the feed for catchUp
+    console.error("revenurat webhook failed", event.id, err);
+    res.sendStatus(500); // RevenuRat retries, and the feed keeps it for catch-up
   }
 });
 ```
 
 Hono: `verifyWebhook(await c.req.text(), c.req.raw.headers, secret)`.
 
-## API
+`event.type`: v1 apps get `entitlement.updated`, `entitlement.info`; v2 apps get `customer.updated`,
+`purchase.completed`, `purchase.refunded`, `purchase.refund_reversed`, `subscription.transferred`, each carrying the
+account's entitlements after it (`customer.entitlements`). An unknown type throws, so nothing is acknowledged unread.
 
-- `verifyWebhook(rawBody, headers, secret, { toleranceSeconds = 300 })` checks `X-Signature`
-  (`sha256=` + HMAC-SHA256 of `` `${X-Timestamp}.${body}` ``, constant-time) and the timestamp's age, then returns the
-  typed event. Throws `RevenuRatError` with `code` `missing_signature`, `bad_signature`, `stale_timestamp` or
-  `invalid_event`; a `TypeError` for an empty secret or a tolerance that isn't a number (an unset env var).
-- `parseEvent(json)` types a body you already trust. `RevenuRatEvent` is a union on `type`: v1 `entitlement.updated`,
-  `entitlement.info`; v2 `customer.updated` (optional `reason`: specified, not yet sent by RevenuRat), `purchase.completed`, `purchase.refunded`,
-  `purchase.refund_reversed`, `subscription.transferred`. An unknown type throws, so nothing is acknowledged unread.
-- `new RevenuRatClient({ baseUrl, secretKey, fetch? })`:
-  - `getSubscriber(appUserId)`: `entitled`, `entitlements`, `subscription(s)`, `purchases`.
-  - `eventsSince(cursor?)`: async iterator over the feed (`GET /v1/events`), paging for you. Each item's `payload`
-    is the webhook body unchecked: `parseEvent` it inside your per-event error handling, so one event you can't
-    handle is parked rather than stopping the catch-up. Save each item's `cursor` after it; pass it back to resume.
-  - `markDelivered(purchaseId)`: idempotent.
-  - `importSubscriptions(items)`: `{ app_user_id, original_transaction_id }[]`, sent 100 per request (the spec's
-    `POST /v1/import`, which RevenuRat doesn't serve yet).
-  - `grant(appUserId, { durationDays, productId? })`, `revoke(appUserId)`.
-  - Failures throw `RevenuRatError` with RevenuRat's `status` and `code` (e.g. `invalid_cursor`, `purchase_not_found`).
+## Client
 
-How to credit exactly once and catch up after downtime: [docs/handle-event.md](docs/handle-event.md).
+```ts
+import { parseEvent, RevenuRatClient } from "revenurat-backend-kit";
 
-## Install
+const revenurat = new RevenuRatClient({ baseUrl: process.env.REVENURAT_URL!, secretKey: process.env.REVENURAT_SECRET_KEY! });
 
-From GitHub, pinned to a commit:
-
-```json
-"dependencies": {
-  "revenurat-backend-kit": "github:Crypto-Virus/revenurat-backend-kit#<commit sha>"
+// Catch up on boot and every few minutes, from the last saved cursor.
+for await (const item of revenurat.eventsSince(savedCursor)) {
+  await handleEvent(parseEvent(item.payload)); // on failure, park it and go on (docs/handle-event.md)
+  savedCursor = item.cursor; // persist it; a feed cursor, never an event id
 }
+
+// After the credit for a purchase (event.purchase.id) commits. Idempotent.
+await revenurat.markDelivered(purchaseId);
+
+const subscriber = await revenurat.getSubscriber(userId); // entitled, entitlements, subscriptions, purchases
+await revenurat.grant(userId, { durationDays: 30 }); // a manual grant
+await revenurat.revoke(userId); // ends manual grants; 404 when there are none
+await revenurat.importSubscriptions([{ app_user_id: userId, original_transaction_id }]); // one-time App Store migration
 ```
 
-`dist/` is committed, so the install builds nothing (Bun runs no install scripts for dependencies). `import` gets
-ESM, `require` a CommonJS build (for a server compiled to CommonJS): both run on Node 18+ and Bun, with one set of
-types.
+Every failure throws `RevenuRatError` with a `code` (and the HTTP `status` for API calls).
+
+## Rules
+
+- **Keep your own Pro projection**, updated from every event, and read Pro from it.
+- **Newest wins.** Delivery is at least once and in any order: apply an event to a row only if its `created_at` is
+  newer than the last one applied there.
+- **Credit once per purchase id** (`purchase.id`, never the event id), take refunds back (a Google partial refund
+  keeps `status: "completed"` and raises `refunded_quantity`), then `markDelivered`.
+
+Rules in full and a recipe: [docs/handle-event.md](docs/handle-event.md).
 
 ## Develop
 
-```sh
-nice -n 10 bun --no-env-file test
-bun run typecheck && bun run build
-```
-
-Commit `dist/` with every change to `src/`: installs from GitHub run it as committed. `test/dist.test.ts` fails
-while `dist/` differs from a fresh build.
+`bun run test`, `bun run typecheck`. Commit `dist/` (`bun run build`) with every change to `src/`: installs run it as
+committed.
