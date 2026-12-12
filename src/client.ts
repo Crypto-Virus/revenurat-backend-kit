@@ -172,7 +172,35 @@ export class RevenuRatClient {
     return this.request("POST", `${subscriber(appUserId)}/revoke`);
   }
 
+  /**
+   * On account deletion: RevenuRat deletes the account's subscriptions and
+   * grants (getSubscriber then reads not entitled; when there were any, an
+   * event says so). Repeatable.
+   */
+  async deleteSubscriber(appUserId: string): Promise<void> {
+    await this.send("DELETE", subscriber(appUserId));
+  }
+
+  /**
+   * Records today (UTC) as a day the account used the app: RevenuRat's answer
+   * to Apple's refund requests (CONSUMPTION_REQUEST) counts these days. Once
+   * per account per day is enough. A device's own entitlement read already
+   * counts; this is for the app server.
+   */
+  async recordOpen(appUserId: string): Promise<void> {
+    // No session_seconds key: that form adds session time, and null is a 400.
+    await this.send("POST", "/v1/usage", { app_user_id: appUserId });
+  }
+
+  /** A call answered with a JSON object. */
   private async request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+    const { status, json } = await this.send(method, path, body);
+    if (!isObj(json)) throw new RevenuRatError("invalid_response", `RevenuRat answered ${status} without a JSON object`, status);
+    return json as T;
+  }
+
+  /** One call; anything but a 2xx throws. Resolves with the answer's JSON, null for none (a 204). */
+  private async send(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<{ status: number; json: unknown }> {
     const headers: Record<string, string> = { Authorization: `Bearer ${this.secretKey}`, Accept: "application/json" };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const signal = AbortSignal.timeout(this.timeoutMs);
@@ -211,7 +239,6 @@ export class RevenuRatClient {
         res.status,
       );
     }
-    if (!isObj(json)) throw new RevenuRatError("invalid_response", `RevenuRat answered ${res.status} without a JSON object`, res.status);
-    return json as T;
+    return { status: res.status, json };
   }
 }

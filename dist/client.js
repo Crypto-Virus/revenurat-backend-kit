@@ -80,7 +80,33 @@ export class RevenuRatClient {
     revoke(appUserId) {
         return this.request("POST", `${subscriber(appUserId)}/revoke`);
     }
+    /**
+     * On account deletion: RevenuRat deletes the account's subscriptions and
+     * grants (getSubscriber then reads not entitled; when there were any, an
+     * event says so). Repeatable.
+     */
+    async deleteSubscriber(appUserId) {
+        await this.send("DELETE", subscriber(appUserId));
+    }
+    /**
+     * Records today (UTC) as a day the account used the app: RevenuRat's answer
+     * to Apple's refund requests (CONSUMPTION_REQUEST) counts these days. Once
+     * per account per day is enough. A device's own entitlement read already
+     * counts; this is for the app server.
+     */
+    async recordOpen(appUserId) {
+        // No session_seconds key: that form adds session time, and null is a 400.
+        await this.send("POST", "/v1/usage", { app_user_id: appUserId });
+    }
+    /** A call answered with a JSON object. */
     async request(method, path, body) {
+        const { status, json } = await this.send(method, path, body);
+        if (!isObj(json))
+            throw new RevenuRatError("invalid_response", `RevenuRat answered ${status} without a JSON object`, status);
+        return json;
+    }
+    /** One call; anything but a 2xx throws. Resolves with the answer's JSON, null for none (a 204). */
+    async send(method, path, body) {
         const headers = { Authorization: `Bearer ${this.secretKey}`, Accept: "application/json" };
         if (body !== undefined)
             headers["Content-Type"] = "application/json";
@@ -118,8 +144,6 @@ export class RevenuRatClient {
             const err = isObj(json) ? json : {};
             throw new RevenuRatError(typeof err.code === "string" ? err.code : `http_${res.status}`, typeof err.error === "string" ? err.error : `RevenuRat answered HTTP ${res.status}`, res.status);
         }
-        if (!isObj(json))
-            throw new RevenuRatError("invalid_response", `RevenuRat answered ${res.status} without a JSON object`, res.status);
-        return json;
+        return { status: res.status, json };
     }
 }

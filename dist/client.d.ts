@@ -112,5 +112,21 @@ export declare class RevenuRatClient {
     revoke(appUserId: string): Promise<{
         entitled: boolean;
     }>;
+    /**
+     * On account deletion: RevenuRat deletes the account's subscriptions and
+     * grants (getSubscriber then reads not entitled; when there were any, an
+     * event says so). Repeatable.
+     */
+    deleteSubscriber(appUserId: string): Promise<void>;
+    /**
+     * Records today (UTC) as a day the account used the app: RevenuRat's answer
+     * to Apple's refund requests (CONSUMPTION_REQUEST) counts these days. Once
+     * per account per day is enough. A device's own entitlement read already
+     * counts; this is for the app server.
+     */
+    recordOpen(appUserId: string): Promise<void>;
+    /** A call answered with a JSON object. */
     private request;
+    /** One call; anything but a 2xx throws. Resolves with the answer's JSON, null for none (a 204). */
+    private send;
 }

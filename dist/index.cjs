@@ -204,7 +204,19 @@ class RevenuRatClient {
   revoke(appUserId) {
     return this.request("POST", `${subscriber(appUserId)}/revoke`);
   }
+  async deleteSubscriber(appUserId) {
+    await this.send("DELETE", subscriber(appUserId));
+  }
+  async recordOpen(appUserId) {
+    await this.send("POST", "/v1/usage", { app_user_id: appUserId });
+  }
   async request(method, path, body) {
+    const { status, json } = await this.send(method, path, body);
+    if (!isObj2(json))
+      throw new RevenuRatError("invalid_response", `RevenuRat answered ${status} without a JSON object`, status);
+    return json;
+  }
+  async send(method, path, body) {
     const headers = { Authorization: `Bearer ${this.secretKey}`, Accept: "application/json" };
     if (body !== undefined)
       headers["Content-Type"] = "application/json";
@@ -237,8 +249,6 @@ class RevenuRatClient {
       const err = isObj2(json) ? json : {};
       throw new RevenuRatError(typeof err.code === "string" ? err.code : `http_${res.status}`, typeof err.error === "string" ? err.error : `RevenuRat answered HTTP ${res.status}`, res.status);
     }
-    if (!isObj2(json))
-      throw new RevenuRatError("invalid_response", `RevenuRat answered ${res.status} without a JSON object`, res.status);
-    return json;
+    return { status: res.status, json };
   }
 }
