@@ -161,8 +161,9 @@ function need(ok: boolean, what: string): asserts ok {
 /**
  * Checks a webhook body or feed payload (parsed JSON) and types it. Checks the
  * fields a handler relies on, not every field. An unknown `type` throws
- * rather than being acknowledged unread: the webhook is retried (and stays in
- * the feed) until this library is updated, so no purchase is skipped.
+ * rather than being acknowledged unread: the webhook is retried, and a
+ * catch-up parks it (docs/handle-event.md) until this library is updated, so
+ * no purchase is skipped and no other event waits behind it.
  */
 export function parseEvent(value: unknown): RevenuRatEvent {
   need(isObj(value), "not a JSON object");

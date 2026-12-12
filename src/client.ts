@@ -1,5 +1,5 @@
 import { RevenuRatError } from "./error.js";
-import { parseEvent, type Entitlement, type Purchase, type RevenuRatEvent } from "./events.js";
+import type { Entitlement, Purchase } from "./events.js";
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -42,11 +42,16 @@ export interface GrantResult {
   subscription: Omit<SubscriptionRow, "updated_at">;
 }
 
-/** One item of GET /v1/events. `payload` is the webhook body, parsed. */
+/**
+ * One item of GET /v1/events. `payload` is the webhook body as sent, unchecked:
+ * pass it to parseEvent inside your per-event error handling, so one event you
+ * can't handle yet (a type this library doesn't know) is parked, not a wall in
+ * front of every later one (docs/handle-event.md, catchUp).
+ */
 export interface FeedEvent {
   id: string;
-  api_version: 1 | 2;
-  type: RevenuRatEvent["type"];
+  api_version: number;
+  type: string;
   app_user_id: string | null;
   created_at: string;
   delivery: {
@@ -58,7 +63,7 @@ export interface FeedEvent {
   };
   /** Save it once this event is handled: eventsSince(cursor) resumes right after it. */
   cursor: string;
-  payload: RevenuRatEvent;
+  payload: unknown;
 }
 
 export interface ImportItem {
@@ -67,7 +72,10 @@ export interface ImportItem {
   original_transaction_id: string;
 }
 
-/** Per item: claimed, refreshed (already this account's), owned_elsewhere (never moved), invalid, … */
+/**
+ * Per item: claimed, refreshed (already this account's), owned_elsewhere (never moved), invalid, …
+ * The spec's shape, as restore answers: RevenuRat doesn't serve /v1/import yet.
+ */
 export interface ImportResult extends ImportItem {
   outcome: string;
 }
@@ -109,12 +117,11 @@ export class RevenuRatClient {
     for (;;) {
       const query = new URLSearchParams({ limit: String(FEED_PAGE) });
       if (after) query.set("after", after);
-      const page = await this.request<{
-        events: Array<Omit<FeedEvent, "payload"> & { payload: unknown }>;
-        has_more: boolean;
-        next_after: string | null;
-      }>("GET", `/v1/events?${query}`);
-      for (const item of page.events) yield { ...item, payload: parseEvent(item.payload) };
+      const page = await this.request<{ events: FeedEvent[]; has_more: boolean; next_after: string | null }>(
+        "GET",
+        `/v1/events?${query}`,
+      );
+      yield* page.events;
       // An empty page can't move the cursor: stop instead of spinning; the next call goes on.
       if (!page.has_more || page.events.length === 0) return;
       after = page.next_after;

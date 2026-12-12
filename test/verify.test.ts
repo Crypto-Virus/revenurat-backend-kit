@@ -62,9 +62,14 @@ test("rejects a replay outside the tolerance, either side of now", () => {
   expect(codeOf(() => verifyWebhook(BODY, HEADERS, SECRET))).toBe("accepted");
 });
 
-test("an empty secret (unset env var) never verifies, even a body signed with it", () => {
+test("an unset env var never verifies: an empty secret, or a NaN tolerance that would accept any age", () => {
   setSystemTime(new Date(SENT_AT * 1000));
   expect(() => verifyWebhook(BODY, { ...HEADERS, "x-signature": sign(BODY, SENT_AT, "") }, "")).toThrow(TypeError);
+  // A correctly signed capture, 25 years old.
+  setSystemTime(new Date((SENT_AT + 25 * 365 * 86400) * 1000));
+  for (const toleranceSeconds of [Number(undefined), -1]) {
+    expect(() => verifyWebhook(BODY, HEADERS, SECRET, { toleranceSeconds })).toThrow(TypeError);
+  }
 });
 
 test("a correctly signed body that is no RevenuRat event is refused, not acknowledged", () => {

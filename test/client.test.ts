@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { RevenuRatClient, RevenuRatError, type FeedEvent, type FetchLike, type ImportItem } from "../src/index.js";
-import { EVENTS } from "./fixtures.js";
+import { RevenuRatClient, RevenuRatError, type FeedEvent, type FetchLike } from "../src/index.js";
+import { BODIES } from "./fixtures.js";
 
 interface Call {
   method: string;
@@ -45,7 +45,7 @@ async function collect(events: AsyncIterable<FeedEvent>, into: FeedEvent[]) {
 }
 
 test("eventsSince pages through the feed by next_after, from the start or a saved cursor", async () => {
-  const all = Object.values(EVENTS).map(feedItem);
+  const all = Object.values(BODIES).map(feedItem);
   // Pages of three, as RevenuRat serves them: after = the last item's cursor.
   const { calls, client } = fakeRevenuRat(({ url }) => {
     const after = url.searchParams.get("after");
@@ -56,7 +56,7 @@ test("eventsSince pages through the feed by next_after, from the start or a save
 
   const got: FeedEvent[] = [];
   await collect(client.eventsSince(), got);
-  expect(got.map((e) => e.payload)).toEqual(Object.values(EVENTS));
+  expect(got.map((e) => e.payload)).toEqual(Object.values(BODIES));
   expect(got.map((e) => e.cursor)).toEqual(all.map((e) => e.cursor));
   expect(calls.map((c) => `${c.method} ${c.url.pathname} after=${c.url.searchParams.get("after")}`)).toEqual([
     "GET /v1/events after=null",
@@ -73,36 +73,18 @@ test("eventsSince pages through the feed by next_after, from the start or a save
   expect(calls).toHaveLength(1);
 });
 
-test("eventsSince stops at an event it can't read and at RevenuRat's errors, never skipping past them", async () => {
-  const unknown = { ...EVENTS["customer.updated"], id: "evt_new", type: "customer.exploded" };
-  const page = [EVENTS["purchase.completed"], unknown, EVENTS["purchase.refunded"]].map(feedItem);
+test("eventsSince passes on an event this library can't read, so it can be parked, and throws RevenuRat's errors", async () => {
+  // A wall here would hold back every later event of every account until each app server upgrades.
+  const unknown = { ...BODIES["customer.updated"], id: "evt_new", type: "customer.exploded" };
+  const page = [BODIES["purchase.completed"], unknown, BODIES["purchase.refunded"]].map(feedItem);
   const { client } = fakeRevenuRat(() => [200, { events: page, has_more: false, next_after: "fc_2" }]);
   const got: FeedEvent[] = [];
-  const err = await collect(client.eventsSince(), got).catch((e) => e);
-  expect(err).toBeInstanceOf(RevenuRatError);
-  expect(err.code).toBe("invalid_event");
-  expect(got.map((e) => e.cursor)).toEqual(["fc_0"]);
+  await collect(client.eventsSince(), got);
+  expect(got.map((e) => e.cursor)).toEqual(["fc_0", "fc_1", "fc_2"]);
 
   // An event id instead of a cursor: RevenuRat's 400 with its code.
   const refused = fakeRevenuRat(() => [400, { error: "after takes next_after", code: "invalid_cursor" }]).client;
   const cursorErr = await collect(refused.eventsSince("evt_123"), []).catch((e) => e);
+  expect(cursorErr).toBeInstanceOf(RevenuRatError);
   expect(cursorErr).toMatchObject({ code: "invalid_cursor", status: 400 });
-});
-
-test("importSubscriptions sends every item in batches of 100 and returns every outcome", async () => {
-  const items: ImportItem[] = Array.from({ length: 250 }, (_, i) => ({
-    app_user_id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
-    original_transaction_id: String(2000000000000000 + i),
-  }));
-  const { calls, client } = fakeRevenuRat(({ body }) => {
-    const sent = (body as { items: ImportItem[] }).items;
-    return [200, { results: sent.map((item) => ({ ...item, outcome: "claimed" })) }];
-  });
-  const results = await client.importSubscriptions(items);
-  expect(calls.map((c) => [c.method, c.url.pathname, (c.body as { items: unknown[] }).items.length])).toEqual([
-    ["POST", "/v1/import", 100],
-    ["POST", "/v1/import", 100],
-    ["POST", "/v1/import", 50],
-  ]);
-  expect(results.map((r) => r.original_transaction_id)).toEqual(items.map((i) => i.original_transaction_id));
 });

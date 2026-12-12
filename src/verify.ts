@@ -41,6 +41,11 @@ export function verifyWebhook(
 ): RevenuRatEvent {
   // An unset secret would accept an HMAC anyone can compute.
   if (!secret) throw new TypeError("verifyWebhook: the webhook secret is empty");
+  // NaN (Number(an unset env var)) would compare false and accept any age: a replay of any capture.
+  const tolerance = options.toleranceSeconds ?? DEFAULT_TOLERANCE_SECONDS;
+  if (!Number.isFinite(tolerance) || tolerance < 0) {
+    throw new TypeError(`verifyWebhook: toleranceSeconds must be a number of seconds, got ${tolerance}`);
+  }
   if (typeof rawBody !== "string" && !(rawBody instanceof Uint8Array)) {
     throw new TypeError("verifyWebhook: pass the raw request body (a string or bytes), not parsed JSON");
   }
@@ -55,7 +60,6 @@ export function verifyWebhook(
   if (!timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) {
     throw new RevenuRatError("bad_signature", "X-Signature does not match the body and timestamp");
   }
-  const tolerance = options.toleranceSeconds ?? DEFAULT_TOLERANCE_SECONDS;
   if (Math.abs(Date.now() / 1000 - Number(timestamp)) > tolerance) {
     throw new RevenuRatError("stale_timestamp", `X-Timestamp is more than ${tolerance} s from now`);
   }
