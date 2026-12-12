@@ -1,7 +1,7 @@
 # revenurat-server
 
 For app servers (game backends) that consume **RevenuRat**, the owner's own purchase backend (not RevenueCat).
-TypeScript, zero runtime dependencies, Bun and Node 18+, ESM.
+TypeScript, zero runtime dependencies, Bun and Node 18+, ESM and CommonJS.
 
 Use it when your server:
 - receives RevenuRat webhooks (Pro status, gem purchases, refunds): `verifyWebhook`;
@@ -15,22 +15,26 @@ Devices don't use it: they talk to RevenuRat through the kit with the `pk_` key.
 
 ```ts
 import express from "express";
-import { RevenuRatError, verifyWebhook } from "revenurat-server";
+import { verifyWebhook, type RevenuRatEvent } from "revenurat-server";
 import { handleEvent } from "./revenurat"; // docs/handle-event.md
 
 const app = express();
 
 // The raw body: the signature covers the bytes as sent. Register it before any app-wide express.json().
 app.post("/api/revenurat/webhook", express.raw({ type: "application/json" }), async (req, res) => {
+  let event: RevenuRatEvent;
   try {
-    const event = verifyWebhook(req.body, req.headers, process.env.REVENURAT_WEBHOOK_SECRET!);
+    event = verifyWebhook(req.body, req.headers, process.env.REVENURAT_WEBHOOK_SECRET!);
+  } catch (err) {
+    console.warn("revenurat webhook refused", err); // bad signature, stale, or a type this version doesn't know
+    return res.sendStatus(400);
+  }
+  try {
     await handleEvent(event); // idempotent: delivery is at least once, in any order
     res.sendStatus(200);
   } catch (err) {
-    // Any non-2xx: RevenuRat retries for up to 72 h, and the event stays in the feed.
-    if (err instanceof RevenuRatError) return res.status(400).json({ error: err.code });
-    console.error("revenurat webhook failed", err);
-    res.sendStatus(500);
+    console.error("revenurat webhook failed", event.id, err); // e.g. RevenuRat down for markDelivered
+    res.sendStatus(500); // RevenuRat retries for up to 72 h; the event stays in the feed for catchUp
   }
 });
 ```
@@ -42,28 +46,40 @@ Hono: `verifyWebhook(await c.req.text(), c.req.raw.headers, secret)`.
 - `verifyWebhook(rawBody, headers, secret, { toleranceSeconds = 300 })` checks `X-Signature`
   (`sha256=` + HMAC-SHA256 of `` `${X-Timestamp}.${body}` ``, constant-time) and the timestamp's age, then returns the
   typed event. Throws `RevenuRatError` with `code` `missing_signature`, `bad_signature`, `stale_timestamp` or
-  `invalid_event`.
+  `invalid_event`; a `TypeError` for an empty secret or a tolerance that isn't a number (an unset env var).
 - `parseEvent(json)` types a body you already trust. `RevenuRatEvent` is a union on `type`: v1 `entitlement.updated`,
   `entitlement.info`; v2 `customer.updated` (optional `reason`: specified, not yet sent by RevenuRat), `purchase.completed`, `purchase.refunded`,
   `purchase.refund_reversed`, `subscription.transferred`. An unknown type throws, so nothing is acknowledged unread.
 - `new RevenuRatClient({ baseUrl, secretKey, fetch? })`:
   - `getSubscriber(appUserId)`: `entitled`, `entitlements`, `subscription(s)`, `purchases`.
-  - `eventsSince(cursor?)`: async iterator over the feed (`GET /v1/events`), paging for you. Save each item's
-    `cursor` after handling it; pass it back to resume.
+  - `eventsSince(cursor?)`: async iterator over the feed (`GET /v1/events`), paging for you. Each item's `payload`
+    is the webhook body unchecked: `parseEvent` it inside your per-event error handling, so one event you can't
+    handle is parked rather than stopping the catch-up. Save each item's `cursor` after it; pass it back to resume.
   - `markDelivered(purchaseId)`: idempotent.
-  - `importSubscriptions(items)`: `{ app_user_id, original_transaction_id }[]`, sent 100 per request.
+  - `importSubscriptions(items)`: `{ app_user_id, original_transaction_id }[]`, sent 100 per request (the spec's
+    `POST /v1/import`, which RevenuRat doesn't serve yet).
   - `grant(appUserId, { durationDays, productId? })`, `revoke(appUserId)`.
   - Failures throw `RevenuRatError` with RevenuRat's `status` and `code` (e.g. `invalid_cursor`, `purchase_not_found`).
 
 How to credit exactly once and catch up after downtime: [docs/handle-event.md](docs/handle-event.md).
 
-## Install and develop
+## Install
 
-Not published: depend on it by path, e.g. `"revenurat-server": "file:../revenurat-server"`. Bun reads `src/`
-directly; Node needs `bun run build` (to `dist/`) first.
+Not published. Pack it, and commit the tarball to the app server's repo, so its deploy (Railway uploads that repo
+only) installs it:
 
 ```sh
-bun install
+bun install && npm pack            # prepack builds dist/: revenurat-server-0.1.0.tgz
+cp revenurat-server-0.1.0.tgz ../speed67/server/vendor/
+# server/package.json: "revenurat-server": "file:vendor/revenurat-server-0.1.0.tgz"
+```
+
+`import` gets ESM, `require` a CommonJS build (Speed67's server compiles to CommonJS): both run on Node 18+ and
+Bun, with one set of types.
+
+## Develop
+
+```sh
 nice -n 10 bun --no-env-file test
 bun run typecheck && bun run build
 ```
