@@ -44,7 +44,7 @@ Hono: `verifyWebhook(await c.req.text(), c.req.raw.headers, secret)`.
   typed event. Throws `RevenuRatError` with `code` `missing_signature`, `bad_signature`, `stale_timestamp` or
   `invalid_event`.
 - `parseEvent(json)` types a body you already trust. `RevenuRatEvent` is a union on `type`: v1 `entitlement.updated`,
-  `entitlement.info`; v2 `customer.updated` (with `reason`), `purchase.completed`, `purchase.refunded`,
+  `entitlement.info`; v2 `customer.updated` (optional `reason`: specified, not yet sent by RevenuRat), `purchase.completed`, `purchase.refunded`,
   `purchase.refund_reversed`, `subscription.transferred`. An unknown type throws, so nothing is acknowledged unread.
 - `new RevenuRatClient({ baseUrl, secretKey, fetch? })`:
   - `getSubscriber(appUserId)`: `entitled`, `entitlements`, `subscription(s)`, `purchases`.
